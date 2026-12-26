@@ -1,10 +1,7 @@
-name: Build CHRONOBREAK (Forge 1.20.1)
+name: Build Forge Mod
 
 on:
   push:
-    branches: [ "main", "master" ]
-  pull_request:
-    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
@@ -21,18 +18,99 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle 8.1.1
+      - name: Extract ZIP and locate Gradle project
+        run: |
+          set -euo pipefail
+
+          SEARCH_ROOT="."
+          if [ ! -f "settings.gradle" ] && [ ! -f "settings.gradle.kts" ]; then
+            ZIP_FILE=$(find . -maxdepth 2 -type f -not -path './.git/*' -iname '*.zip' | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Знайдено архів: $ZIP_FILE"
+              rm -rf _extracted
+              mkdir -p _extracted
+              python3 - "$ZIP_FILE" _extracted << 'PY'
+          import os, sys, zipfile
+          zf, out = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(zf, 'r') as z:
+              for info in z.infolist():
+                  name = info.filename.replace('\\', '/')
+                  if not name or name.startswith('/') or '..' in name.split('/'):
+                      continue
+                  target = os.path.join(out, name)
+                  if name.endswith('/'):
+                      os.makedirs(target, exist_ok=True)
+                  else:
+                      os.makedirs(os.path.dirname(target), exist_ok=True)
+                      with z.open(info) as src, open(target, 'wb') as dst:
+                          dst.write(src.read())
+          PY
+              SEARCH_ROOT="_extracted"
+            fi
+          fi
+
+          SETTINGS_FILE=$(find "$SEARCH_ROOT" -not -path '*/.git/*' -not -path '*/__MACOSX/*' \( -name 'settings.gradle' -o -name 'settings.gradle.kts' \) | head -n 1 || true)
+
+          if [ -n "$SETTINGS_FILE" ]; then
+            MOD_DIR=$(dirname "$SETTINGS_FILE")
+          else
+            BUILD_FILE=$(find "$SEARCH_ROOT" -not -path '*/.git/*' -not -path '*/__MACOSX/*' \( -name 'build.gradle' -o -name 'build.gradle.kts' \) | head -n 1 || true)
+            if [ -n "$BUILD_FILE" ]; then
+              MOD_DIR=$(dirname "$BUILD_FILE")
+              echo "settings.gradle не знайдено — створюю базовий у $MOD_DIR"
+              cat << 'EOF' > "$MOD_DIR/settings.gradle"
+          pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  maven {
+                      name = 'MinecraftForge'
+                      url = 'https://maven.minecraftforge.net/'
+                  }
+              }
+          }
+
+          rootProject.name = 'chronobreak'
+          EOF
+            else
+              echo "Файли всередині $SEARCH_ROOT:"
+              find "$SEARCH_ROOT" -maxdepth 3 -not -path '*/.git/*' -not -path '*/__MACOSX/*'
+              echo "::error::У репозиторії та в ZIP-архіві немає settings.gradle або build.gradle."
+              exit 1
+            fi
+          fi
+
+          echo "Знайдено корінь проєкту: $MOD_DIR"
+          echo "MOD_DIR=$MOD_DIR" >> "$GITHUB_ENV"
+
+          if [ -f "$MOD_DIR/gradlew" ] && [ -f "$MOD_DIR/gradle/wrapper/gradle-wrapper.jar" ] && [ -f "$MOD_DIR/gradle/wrapper/gradle-wrapper.properties" ]; then
+            sed -i 's/\r$//' "$MOD_DIR/gradlew"
+            chmod +x "$MOD_DIR/gradlew"
+            echo "HAS_WRAPPER=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_WRAPPER=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up Gradle 8.1.1 (if no wrapper)
+        if: env.HAS_WRAPPER != 'true'
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.1.1'
 
-      - name: Build & Reobfuscate Mod JAR
-        run: gradle build --no-daemon --stacktrace
+      - name: Build JAR
+        working-directory: ${{ env.MOD_DIR }}
+        run: |
+          if [ "$HAS_WRAPPER" = "true" ]; then
+            ./gradlew build --no-daemon
+          else
+            gradle build --no-daemon
+          fi
 
-      - name: Upload Mod JAR Artifact
+      - name: Upload JAR artifact
         uses: actions/upload-artifact@v4
         with:
-          name: chronobreak-forge-1.20.1-jar
+          name: chronobreak-forge-jar
           path: |
-            build/libs/*.jar
-            !build/libs/*-sources.jar
+            ${{ env.MOD_DIR }}/build/libs/*.jar
+            !${{ env.MOD_DIR }}/build/libs/*-sources.jar
+            !${{ env.MOD_DIR }}/build/libs/*-javadoc.jar
+          if-no-files-found: error
