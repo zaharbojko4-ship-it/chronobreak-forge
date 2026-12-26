@@ -90,6 +90,14 @@ jobs:
             echo "HAS_WRAPPER=false" >> "$GITHUB_ENV"
           fi
 
+      - name: Fix NEEDS_NETHERITE_TOOL in ModTiers
+        run: |
+          FILE="${{ env.MOD_DIR }}/src/main/java/com/chronobreak/registry/ModTiers.java"
+          if [ -f "$FILE" ]; then
+            sed -i 's/BlockTags\.NEEDS_NETHERITE_TOOL/net.minecraftforge.common.Tags.Blocks.NEEDS_NETHERITE_TOOL/g' "$FILE"
+            echo "Виправлено: $FILE"
+          fi
+
       - name: Set up Gradle 8.1.1 (if no wrapper)
         if: env.HAS_WRAPPER != 'true'
         uses: gradle/actions/setup-gradle@v4
